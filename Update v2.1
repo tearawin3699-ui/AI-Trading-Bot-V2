@@ -1,0 +1,207 @@
+# MIT License
+
+import ccxt.async_support as ccxt
+import pandas as pd
+import pandas_ta as ta
+import asyncio
+import os
+import logging
+from datetime import datetime
+
+# =========================
+# Logging
+# =========================
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
+
+# =========================
+# Trading Bot
+# =========================
+class AdvancedTradingBot:
+
+    def __init__(self, symbol='BTC/USDT', timeframe='1h'):
+        try:
+            self.exchange = ccxt.async_binance({
+                'apiKey': os.getenv('BINANCE_API_KEY'),
+                'secret': os.getenv('BINANCE_API_SECRET'),
+                'enableRateLimit': True
+            })
+        except Exception as e:
+            logger.error(f"Exchange init error: {e}")
+            raise
+
+        self.symbol = symbol
+        self.timeframe = timeframe
+        self.is_position_open = False
+        self.entry_price = 0
+        self.trade_amount = 0.001
+
+    # =========================
+    # Fetch Data
+    # =========================
+    async def fetch_data(self):
+        try:
+            bars = await self.exchange.fetch_ohlcv(self.symbol, self.timeframe, limit=250)
+
+            if not bars:
+                logger.warning("No data received")
+                return None
+
+            df = pd.DataFrame(bars, columns=['timestamp','open','high','low','close','volume'])
+            df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
+
+            if df.isnull().values.any():
+                df = df.ffill()
+
+            return df
+
+        except Exception as e:
+            logger.error(f"Fetch error: {e}")
+            return None
+
+    # =========================
+    # Indicators
+    # =========================
+    def calculate_indicators(self, df):
+        try:
+            if len(df) < 200:
+                return False
+
+            df.ta.rsi(length=14, append=True)
+            df.ta.ema(length=200, append=True)
+
+            return True
+
+        except Exception as e:
+            logger.error(f"Indicator error: {e}")
+            return False
+
+    # =========================
+    # Sentiment (mock)
+    # =========================
+    def analyze_sentiment(self):
+        return 0.45
+
+    # =========================
+    # Decision Model
+    # =========================
+    def decision(self, data):
+        rsi = data['rsi']
+        price = data['price']
+        ema = data['ema']
+        sentiment = data['sentiment']
+
+        # BUY only in uptrend
+        if rsi < 30 and price > ema and sentiment > 0.2:
+            return "BUY"
+
+        # SELL if overbought
+        if rsi > 70:
+            return "SELL"
+
+        return "HOLD"
+
+    # =========================
+    # Execute Order (SAFE MODE)
+    # =========================
+    async def execute_order(self, side, price):
+        try:
+            logger.info(f"{side} {self.trade_amount} @ {price}")
+
+            # 🔒 Safe mode (ไม่ยิงเงินจริง)
+            # Uncomment when ready
+            """
+            order = await self.exchange.create_limit_order(
+                self.symbol,
+                side.lower(),
+                self.trade_amount,
+                price
+            )
+            logger.info(order)
+            """
+
+        except Exception as e:
+            logger.error(f"Order error: {e}")
+
+    # =========================
+    # Balance Check
+    # =========================
+    async def check_balance(self):
+        try:
+            balance = await self.exchange.fetch_balance()
+            usdt = balance['free'].get('USDT', 0)
+            logger.info(f"Balance: {usdt} USDT")
+        except Exception as e:
+            logger.error(f"Balance error: {e}")
+
+    # =========================
+    # Main Loop
+    # =========================
+    async def run(self):
+        logger.info("🚀 Bot started")
+
+        while True:
+            try:
+                df = await self.fetch_data()
+                if df is None:
+                    await asyncio.sleep(10)
+                    continue
+
+                if not self.calculate_indicators(df):
+                    await asyncio.sleep(10)
+                    continue
+
+                latest = df.iloc[-1]
+
+                data = {
+                    'price': latest['close'],
+                    'rsi': latest.get('RSI_14', 50),
+                    'ema': latest.get('EMA_200', 0),
+                    'sentiment': self.analyze_sentiment()
+                }
+
+                logger.info(f"Price: {data['price']} | RSI: {data['rsi']}")
+
+                action = self.decision(data)
+
+                # ENTRY
+                if not self.is_position_open and action == "BUY":
+                    await self.execute_order("BUY", data['price'])
+                    self.entry_price = data['price']
+                    self.is_position_open = True
+
+                # EXIT
+                elif self.is_position_open:
+                    if data['price'] >= self.entry_price * 1.05:
+                        logger.info("Take Profit")
+                        await self.execute_order("SELL", data['price'])
+                        self.is_position_open = False
+
+                    elif data['price'] <= self.entry_price * 0.98:
+                        logger.info("Stop Loss")
+                        await self.execute_order("SELL", data['price'])
+                        self.is_position_open = False
+
+                await asyncio.sleep(10)
+
+            except Exception as e:
+                logger.error(f"System error: {e}")
+                await asyncio.sleep(10)
+
+    # =========================
+    # Close Connection
+    # =========================
+    async def close(self):
+        await self.exchange.close()
+
+
+# =========================
+# Run Bot
+# =========================
+if __name__ == "__main__":
+    bot = AdvancedTradingBot()
+
+    try:
+        asyncio.run(bot.run())
+    except KeyboardInterrupt:
+        print("\n🛑 Stopped")
